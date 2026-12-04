@@ -1,4 +1,4 @@
-# DSH 悬浮看板（@local/dsh-floating-board）
+# DSH 悬浮看板（dsh-floating-board）
 
 DSH 的本地桌面悬浮看板插件。它不是独立应用：数据、入口和状态由 DSH 插件提供，浮在桌面上的是 WPF 窗口。
 
@@ -66,8 +66,8 @@ D:\dsh-plugins\dsh-floating-board
 
 安装后确认 profile 的 `package.json` 同时有：
 
-- `dependencies["@local/dsh-floating-board"] = "link:<REPO_PATH>"`
-- `dsh.profile.bundles` 中包含 `@local/dsh-floating-board`
+- `dependencies["dsh-floating-board"] = "link:<REPO_PATH>"`
+- `dsh.profile.bundles` 中包含 `dsh-floating-board`
 
 然后正常重启 DSH。
 
@@ -78,7 +78,7 @@ D:\dsh-plugins\dsh-floating-board
 ```yaml
 - insert:
     - id: dsh-floating-board
-      name: '@local/dsh-floating-board'
+      name: 'dsh-floating-board'
       config:
         workbenchRoot: 'D:\你的工作台'
         autoOpen: false

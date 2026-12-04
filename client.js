@@ -1,11 +1,11 @@
-// @local/dsh-floating-board — client (browser) half.
+// dsh-floating-board — client (browser) half.
 //
 // Adds a "桌面看板" tab to the right sidebar. The tab is only a control
 // surface: the actual board is a WPF always-on-top window launched by the host
 // half, so it stays visible outside DSH.
 
 window.__ModuleLoader__.load({
-  id: "@local/dsh-floating-board",
+  id: "dsh-floating-board",
   factory(require) {
     const React = require("react");
     const h = React.createElement;
