@@ -1,7 +1,6 @@
 {
-  "name": "@local/dsh-floating-board",
+  "name": "dsh-floating-board",
   "version": "1.0.2",
-  "private": true,
   "type": "module",
   "description": "DSH-wide desktop floating board: overview, live conversations, workbench, tasks and plugins in one always-on-top window.",
   "license": "MIT",
