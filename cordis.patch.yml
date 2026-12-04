@@ -1,0 +1,11 @@
+# Register the local DSH floating board plugin.
+# id: unique Loader row id; name: package name resolved by the Loader.
+- insert:
+    - id: dsh-floating-board
+      name: '@local/dsh-floating-board'
+      config:
+        # 工作台只是看板的一个模块；这里指向它的根目录，留空则工作台页显示未连接。
+        # 也可以设置环境变量 DSH_WORKBENCH，或直接在 DSH 的 profile 配置里覆盖。
+        workbenchRoot: ''
+        # DSH 启动后自动打开悬浮窗；不想自动打开就改成 false。
+        autoOpen: false

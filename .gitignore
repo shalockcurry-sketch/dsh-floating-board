@@ -1,0 +1,29 @@
+# Runtime state and local credentials
+node_modules/
+.pnpm-store/
+data.json
+live.json
+配置.json
+runtime/board/配置.json
+*.log
+*.tmp
+*.backup
+*.backup.*
+_*.backup
+_*.backup.*
+
+# Local profile snapshots
+_profile-package*.json
+_pnpm-lock*.yaml
+
+# OS noise
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Local test output
+_uitest/
+_live-test/
+_shottest/
+_teststate/
+_screen.png

@@ -1,0 +1,54 @@
+{
+  "name": "@local/dsh-floating-board",
+  "version": "1.0.2",
+  "private": true,
+  "type": "module",
+  "description": "DSH-wide desktop floating board: overview, live conversations, workbench, tasks and plugins in one always-on-top window.",
+  "license": "MIT",
+  "author": "shalockcurry-sketch",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/shalockcurry-sketch/dsh-floating-board.git"
+  },
+  "bugs": {
+    "url": "https://github.com/shalockcurry-sketch/dsh-floating-board/issues"
+  },
+  "homepage": "https://github.com/shalockcurry-sketch/dsh-floating-board#readme",
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "floating-board",
+    "wpf",
+    "desktop"
+  ],
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "conversations.js",
+    "client.js",
+    "cordis.patch.yml",
+    "icon.svg",
+    "README.md",
+    "docs",
+    "runtime"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-sidebar-right"
+      ]
+    },
+    "engines": {
+      "dsh": ">=0.2.2-rc.3"
+    }
+  }
+}
