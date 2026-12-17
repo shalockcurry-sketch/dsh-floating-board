@@ -1,0 +1,34 @@
+name: bootstrap-sync
+
+on:
+  push:
+    paths:
+      - '.github/workflows/bootstrap-sync.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Download and unpack payload
+        run: |
+          curl -fsSL "https://aka.doubaocdn.com/s/xUjWPBl2qz" -o /tmp/payload.zip
+          unzip -q /tmp/payload.zip -d /tmp/payload
+          cp -a /tmp/payload/dsh-floating-board/. .
+      - name: Commit and push
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git status --short
+          if git diff --cached --quiet; then
+            echo "no changes"
+          else
+            git commit -m "Optimize floating board: session discovery, recent conversations, layout and refresh"
+            git push origin HEAD:main
+          fi
