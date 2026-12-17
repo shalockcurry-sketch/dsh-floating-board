@@ -87,6 +87,8 @@ $script:NoRefresh = [bool]$NoRefresh
 $script:Data = $null
 $script:Live = $null
 $script:LiveStamp = $null
+$script:LiveCheckedAt = $null
+$script:ConvSig = ''
 $script:SelectedConversationId = ''
 $script:Board = $null
 $script:Tab = 'overview'
@@ -914,6 +916,7 @@ function Update-TabVisuals {
 
 function Get-BoardHeight {
     if ($script:Tab -eq 'tasks') { return 452 }
+    if ($script:Tab -eq 'conversations') { return 582 }
     if ($script:Tab -eq 'plugins') { return 530 }
     return 530
 }
@@ -1019,6 +1022,9 @@ function Apply-Theme([int]$idx) {
     $script:State.theme = $idx
     $script:E.BtnTheme.ToolTip = "主题：$($t.Name)（点击切换）"
     Update-TabVisuals
+    # 主题色变了：强制下一次对话页用新画刷重建
+    $script:ConvSig = ''
+    Update-ConversationsUI
     if ($script:WeekFills.Count -gt 0) {
         Build-WeekBars
         if ($null -ne $script:Board) { Update-WeekChart }
@@ -1248,7 +1254,7 @@ function Update-OverviewUI {
 
     $script:E.DshStatus.Text = if ($script:Data.dsh -and $script:Data.dsh.online) { 'DSH 运行中' } else { 'DSH 离线' }
     $profile = if ($script:Data.dsh -and $script:Data.dsh.profile) { $script:Data.dsh.profile } else { 'desktop' }
-    $script:E.DshMeta.Text = "$profile · 近 7 天 $($o.sessions_week) 个会话"
+    $script:E.DshMeta.Text = "$profile · 共 $($o.sessions_total) 个会话"
     $script:E.DshCost.Text = Format-Cost $o.usage_today
     $script:E.DshSessions.Text = [string]$o.sessions_today
     $script:E.DshTasks.Text = [string]$o.tasks_open
@@ -1301,6 +1307,33 @@ function Update-ConversationsUI {
     if ($null -ne $conv) { $items = @($conv.items) }
     $mode = if ($null -ne $conv -and $conv.mode) { [string]$conv.mode } elseif ($items.Count -gt 0) { 'active' } else { 'empty' }
     $activeCount = if ($null -ne $conv -and $null -ne $conv.active_count) { [int]$conv.active_count } else { 0 }
+    if ($items.Count -eq 0) { $mode = 'empty' }
+
+    $ids = @($items | ForEach-Object { [string]$_.id })
+    if ($items.Count -eq 0) {
+        $script:SelectedConversationId = ''
+    } elseif (-not $script:SelectedConversationId -or $ids -notcontains [string]$script:SelectedConversationId) {
+        $script:SelectedConversationId = [string]$items[0].id
+    }
+
+    # 内容（含相对时间文案）没变时不重建控件，避免每 3 秒无谓刷新和闪烁。
+    $sigParts = @($mode, [string]$activeCount, [string]$script:SelectedConversationId)
+    foreach ($item in $items) {
+        $sigParts += [string]$item.id
+        $sigParts += [string]$item.status
+        $sigParts += [string]$item.status_label
+        $sigParts += [string]$item.updated_at
+        $sigParts += (Get-RelativeTime ([string]$item.updated_at))
+        $sigParts += [string]$item.title
+        $sigParts += [string]$item.workspace
+        foreach ($m in @($item.messages)) {
+            if ($null -eq $m) { continue }
+            $sigParts += ([string]$m.role + '|' + [string]$m.time + '|' + [string]$m.text)
+        }
+    }
+    $sig = $sigParts -join [char]31
+    if ($sig -eq $script:ConvSig) { return }
+    $script:ConvSig = $sig
 
     if ($mode -eq 'active') {
         $script:E.ConvTitle.Text = '正在进行的对话'
@@ -1326,13 +1359,7 @@ function Update-ConversationsUI {
     if ($items.Count -eq 0) {
         $script:E.ConversationCard.Visibility = 'Collapsed'
         $script:E.ConvHint.Text = ''
-        $script:SelectedConversationId = ''
         return
-    }
-
-    $ids = @($items | ForEach-Object { [string]$_.id })
-    if (-not $script:SelectedConversationId -or $ids -notcontains [string]$script:SelectedConversationId) {
-        $script:SelectedConversationId = [string]$items[0].id
     }
 
     foreach ($item in $items) {
@@ -1569,8 +1596,8 @@ function Update-Footer {
             $text = "DSH 数据 $($gen.ToString('HH:mm')) · 15s 同步"
             if ($script:Tab -eq 'conversations' -and $null -ne $script:Live) {
                 try {
-                    $lg = [datetime]$script:Live.generated_at
-                    $text = "实时对话 $($lg.ToString('HH:mm:ss')) · 3s 同步"
+                    $checked = if ($null -ne $script:LiveCheckedAt) { [datetime]$script:LiveCheckedAt } else { Get-Date }
+                    $text = "实时对话 $($checked.ToString('HH:mm:ss')) · 3s 同步"
                 } catch { }
             }
             if ($script:Tab -eq 'workbench' -and $null -ne $script:Board) {
@@ -1609,6 +1636,7 @@ function Read-WorkbenchData {
 }
 
 function Read-LiveData {
+    $script:LiveCheckedAt = Get-Date
     if (-not (Test-Path -LiteralPath $script:LivePath)) { return }
     try {
         $stamp = (Get-Item -LiteralPath $script:LivePath).LastWriteTimeUtc.Ticks
@@ -1805,8 +1833,11 @@ $script:LiveTimer.Add_Tick({
     if ($script:Closing) { return }
     $before = $script:LiveStamp
     Read-LiveData
-    if ($script:LiveStamp -ne $before -or $script:Tab -eq 'conversations') {
+    if ($script:LiveStamp -ne $before) {
         Update-ConversationsUI
+    }
+    if ($script:Tab -eq 'conversations') {
+        Update-Footer
     }
 })
 
@@ -1843,7 +1874,7 @@ $script:E.TabPlugins.Add_Click({ Set-Tab 'plugins' })
 $script:E.BtnOverviewRefresh.Add_Click({ Read-AllData; Show-Toast 'DSH 数据已重读' })
 $script:E.BtnTasksRefresh.Add_Click({ Read-AllData; Show-Toast 'DSH 数据已重读' })
 $script:E.BtnPluginsRefresh.Add_Click({ Read-AllData; Show-Toast 'DSH 数据已重读' })
-$script:E.BtnConvRefresh.Add_Click({ Read-LiveData; Update-ConversationsUI; Show-Toast '实时对话已刷新' })
+$script:E.BtnConvRefresh.Add_Click({ Read-LiveData; $script:ConvSig = ''; Update-ConversationsUI; Update-Footer; Show-Toast '实时对话已刷新' })
 $script:E.BtnGoWorkbench.Add_Click({ Set-Tab 'workbench' })
 $script:E.BtnOpenDsh.Add_Click({ Open-Dsh })
 $script:E.BtnTasksOpenDsh.Add_Click({ Open-Dsh })

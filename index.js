@@ -1,4 +1,4 @@
-// @local/dsh-floating-board — host half.
+// dsh-floating-board — host half.
 //
 // DSH-wide data pump for the desktop floating board. The board is a WPF window
 // living in runtime/board; this plugin owns the data it reads and the command /
@@ -111,8 +111,12 @@ function collectSessions() {
     let latest = 0;
     let sessions = 0;
     for (const entry of readDir(wsPath)) {
-      if (!entry.isDirectory() || !/^session-/.test(entry.name)) continue;
-      const st = statSafe(path.join(wsPath, entry.name));
+      if (!entry.isDirectory()) continue;
+      const dirPath = path.join(wsPath, entry.name);
+      // 会话目录名在新版里可能是纯 UUID，不再以 session- 开头；
+      // 以 transcript 文件为准，活跃时间也取文件的 mtime（目录 mtime 不会随写入更新）。
+      const transcript = statSafe(path.join(dirPath, 'session.v4.jsonl.zstd'));
+      const st = transcript || statSafe(dirPath);
       if (!st) continue;
       sessions += 1;
       total += 1;
@@ -137,7 +141,7 @@ function collectSessions() {
     today: todayCount,
     week: weekCount,
     active: activeCount,
-    workspaces: groups.slice(0, 4).map((g) => ({
+    workspaces: groups.slice(0, 6).map((g) => ({
       name: g.name,
       sessions: g.sessions,
       last: g.latest ? new Date(g.latest).toISOString() : null,

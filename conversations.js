@@ -18,7 +18,7 @@ const INITIAL_BYTES = 8 * 1024 * 1024;
 const HEAD_BYTES = 512 * 1024;
 const MAX_CACHE_MESSAGES = 400;
 const LIVE_WINDOW_MS = 15 * 60 * 1000;
-const RECENT_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+const RECENT_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
 const MAX_ITEMS = 3;
 
 function readDir(dir) {
@@ -264,7 +264,8 @@ export function createConversationReader(dshHome) {
       if (!ws.isDirectory()) continue;
       const wsPath = path.join(root, ws.name);
       for (const entry of readDir(wsPath)) {
-        if (!entry.isDirectory() || !/^session-/.test(entry.name)) continue;
+        // 新版 DSH 的会话目录可能是纯 UUID，不一定以 session- 开头，只按文件是否存在来筛选。
+        if (!entry.isDirectory() || entry.name.startsWith('.')) continue;
         const file = path.join(wsPath, entry.name, 'session.v4.jsonl.zstd');
         const st = statSafe(file);
         if (!st || !st.isFile() || st.size <= 0) continue;
@@ -377,31 +378,29 @@ export function createConversationReader(dshHome) {
     const now = Date.now();
     const files = listFiles().filter((f) => !/self-test/i.test(f.workspace));
     const activeFiles = files.filter((f) => now - f.mtimeMs <= LIVE_WINDOW_MS);
-    let selected = activeFiles.slice(0, 4);
-    let mode = selected.length ? 'active' : 'recent';
+    let mode = activeFiles.length ? 'active' : 'recent';
 
-    if (!selected.length) {
-      selected = files.filter((f) => now - f.mtimeMs <= RECENT_WINDOW_MS).slice(0, MAX_ITEMS);
-    }
-
-    let items = [];
-    const readSelected = () => {
-      items = [];
-      for (const f of selected) {
+    const collectFrom = (candidates, limit) => {
+      const out = [];
+      for (const f of candidates) {
+        if (out.length >= limit) break;
         const state = readConversation(f.file, f.workspace, { size: f.size, mtimeMs: f.mtimeMs });
+        // 只有会话头的空会话跳过，不占用名额。
         if (!state.messages.length && !state.title) continue;
-        items.push(toItem(f.file, f.workspace, f, state, now));
+        out.push(toItem(f.file, f.workspace, f, state, now));
       }
+      return out;
     };
 
-    readSelected();
+    let items = mode === 'active' ? collectFrom(activeFiles.slice(0, 4), 4) : [];
 
     // An active directory can exist before its first message (a fresh session
     // header). Do not show an empty live page when there are real recent chats.
-    if (!items.length && mode === 'active') {
-      selected = files.filter((f) => now - f.mtimeMs <= RECENT_WINDOW_MS).slice(0, MAX_ITEMS);
+    if (!items.length) {
       mode = 'recent';
-      readSelected();
+      const recent = files.filter((f) => now - f.mtimeMs <= RECENT_WINDOW_MS);
+      // 最近 30 天没有新会话时仍给出最近的几个，页面不至于空着。
+      items = collectFrom(recent.length ? recent : files, MAX_ITEMS);
     }
 
     items.sort((a, b) => {
