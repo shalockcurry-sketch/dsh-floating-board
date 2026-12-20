@@ -251,7 +251,9 @@ function collect(config) {
     {
       id: 'workbench',
       label: '工作台',
-      value: workbench.data && workbench.data.exam ? `${workbench.data.exam.days} 天` : '未连接',
+      value: workbench.data
+        ? (workbench.data.exam ? `${workbench.data.exam.days} 天` : '未设考试')
+        : '未连接',
     },
     { id: 'tasks', label: '任务', value: `${tasks.open} 待办` },
     { id: 'plugins', label: '插件', value: `${plugins.total}` },

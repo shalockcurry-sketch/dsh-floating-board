@@ -553,7 +553,7 @@ $xamlText = @'
                       <TextBlock x:Name="ExamDays" Text="—" FontSize="40" FontWeight="Bold"
                                  FontFamily="Segoe UI Variable Display, Microsoft YaHei UI"
                                  Foreground="{DynamicResource Ink}" LineStackingStrategy="BlockLineHeight" LineHeight="46"/>
-                      <TextBlock Text="天" FontSize="12" Foreground="{DynamicResource Muted}"
+                      <TextBlock x:Name="ExamUnit" Text="天" FontSize="12" Foreground="{DynamicResource Muted}"
                                  VerticalAlignment="Bottom" Margin="5,0,0,7"/>
                     </StackPanel>
                     <TextBlock x:Name="ExamDate" Text="2028-12-23" FontSize="9.5"
@@ -856,7 +856,7 @@ foreach ($name in @(
     'ConvLiveDot','ConvTitle','ConvMeta','ConvCount','ConversationTabs','ConversationEmpty',
     'ConversationCard','ConvStatusDot','ConvWorkspace','ConvUpdated','ConvSessionTitle',
     'ConversationMessages','ConvHint','BtnConvOpenDsh','BtnConvRefresh',
-    'ExamDays','ExamDate','PhasePill','PhaseDay','PhaseNext','PhasePct','PhaseTrack','PhaseFill',
+    'ExamDays','ExamUnit','ExamDate','PhasePill','PhaseDay','PhaseNext','PhasePct','PhaseTrack','PhaseFill',
     'StatToday','StatTodayUnit','StatStreak','StatReview','StatWrong','WeekBars','WeekTotal','WeekEmpty',
     'WeakRank','WeakName','WeakAction','BtnWeak','BtnCheckin','BtnOpen','BtnRefresh',
     'TaskSummary','TaskCount','TaskList','TaskEmpty','PluginSummary','PluginCount','PluginList',
@@ -1029,6 +1029,8 @@ function Apply-Theme([int]$idx) {
         Build-WeekBars
         if ($null -ne $script:Board) { Update-WeekChart }
     }
+    # 统计数字的 Foreground 是切换时按资源抓取的画刷，主题变了要立即重算，避免沿用旧主题颜色
+    if ($null -ne $script:Board) { Update-WorkbenchUI }
     Update-Mini
     Update-PinVisual
     if ($script:Ready) { Save-State }
@@ -1146,6 +1148,8 @@ function Update-WorkbenchUI {
     $d = $script:Board
     if ($null -eq $d) {
         $script:E.ExamDays.Text = '—'
+        $script:E.ExamDays.FontSize = 28
+        $script:E.ExamUnit.Visibility = 'Collapsed'
         $script:E.ExamDate.Text = '未连接工作台'
         $script:E.PhasePill.Text = '工作台未连接'
         $script:E.PhaseDay.Text = '在插件配置里设置 workbenchRoot'
@@ -1172,15 +1176,24 @@ function Update-WorkbenchUI {
     $script:E.BtnCheckin.IsEnabled = $true
     $script:E.BtnOpen.IsEnabled = $true
 
-    $days = [int]$d.exam.days
-    $script:E.ExamDays.Text = [string]$days
-    $examDateText = [string]$d.exam.date
-    try {
-        $ed = [datetime]::ParseExact($examDateText, 'yyyy-MM-dd', $null)
-        $wk = '日一二三四五六'[[int]$ed.DayOfWeek]
-        $script:E.ExamDate.Text = "$examDateText · 周$wk"
-    } catch {
-        $script:E.ExamDate.Text = $examDateText
+    if ($null -ne $d.exam) {
+        $days = [int]$d.exam.days
+        $script:E.ExamDays.Text = [string]$days
+        $script:E.ExamDays.FontSize = 40
+        $script:E.ExamUnit.Visibility = 'Visible'
+        $examDateText = [string]$d.exam.date
+        try {
+            $ed = [datetime]::ParseExact($examDateText, 'yyyy-MM-dd', $null)
+            $wk = '日一二三四五六'[[int]$ed.DayOfWeek]
+            $script:E.ExamDate.Text = "$examDateText · 周$wk"
+        } catch {
+            $script:E.ExamDate.Text = $examDateText
+        }
+    } else {
+        $script:E.ExamDays.Text = '—'
+        $script:E.ExamDays.FontSize = 28
+        $script:E.ExamUnit.Visibility = 'Collapsed'
+        $script:E.ExamDate.Text = '未设置初试日期'
     }
 
     if ($null -ne $d.phase) {
@@ -1284,7 +1297,7 @@ function Update-OverviewUI {
         }
     }
     $script:E.RecentList.ItemsSource = $items
-    $script:E.RecentMeta.Text = if ($ws.Count -gt 3) { "共 $($ws.Count) 个工作区" } else { '' }
+    $script:E.RecentMeta.Text = if ($ws.Count -gt 3) { "共 $($ws.Count) 个工作区 · 显示前 3" } else { '' }
 }
 
 function Get-OneLineText([string]$text, [int]$max = 160) {
@@ -1662,10 +1675,10 @@ function Read-AllData {
         $wb = $script:Data.workbench
         if ($wb.tools_dir) {
             $script:ToolDir = [string]$wb.tools_dir
-            $script:DataScript = Join-Path $script:ToolDir '看板数据.py'
-            $script:BoardJson = Join-Path $script:ToolDir '看板数据.json'
-            $script:CheckinScript = Join-Path $script:ToolDir '打卡.py'
-            $script:CockpitPath = Join-Path $script:ToolDir '学习驾驶舱.html'
+            $script:DataScript = if ($script:ToolDir) { Join-Path $script:ToolDir '看板数据.py' } else { '' }
+            $script:BoardJson = if ($script:ToolDir) { Join-Path $script:ToolDir '看板数据.json' } else { '' }
+            $script:CheckinScript = if ($script:ToolDir) { Join-Path $script:ToolDir '打卡.py' } else { '' }
+            $script:CockpitPath = if ($script:ToolDir) { Join-Path $script:ToolDir '学习驾驶舱.html' } else { '' }
         }
         if ($wb.available -and $null -ne $wb.data) {
             $script:Board = $wb.data
