@@ -1,8 +1,8 @@
 {
   "name": "dsh-floating-board",
-  "version": "1.0.4",
+  "version": "1.1.0",
   "type": "module",
-  "description": "DSH-wide desktop floating board: overview, live conversations, workbench, tasks and plugins in one always-on-top window.",
+  "description": "Read-only DSH desktop status board: overview, live conversations, optional workbench module, tasks and plugins in an always-on-top window.",
   "license": "MIT",
   "author": "shalockcurry-sketch",
   "repository": {
@@ -13,13 +13,29 @@
     "url": "https://github.com/shalockcurry-sketch/dsh-floating-board/issues"
   },
   "homepage": "https://github.com/shalockcurry-sketch/dsh-floating-board#readme",
+  "os": [
+    "win32"
+  ],
+  "engines": {
+    "node": ">=22.15",
+    "dsh": ">=0.2.2-rc.3"
+  },
   "keywords": [
+    "deepseek",
+    "deepseek-harness",
     "dsh",
     "dsh-plugin",
+    "windows",
+    "dashboard",
+    "always-on-top",
     "floating-board",
     "wpf",
     "desktop"
   ],
+  "scripts": {
+    "check": "node --check index.js && node --check conversations.js && node --check client.js",
+    "test": "node --test test/*.test.mjs"
+  },
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",
@@ -32,7 +48,7 @@
     "cordis.patch.yml",
     "icon.svg",
     "README.md",
-    "docs",
+    "CHANGELOG.md",
     "runtime"
   ],
   "dsh": {

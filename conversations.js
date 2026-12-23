@@ -2,11 +2,10 @@
 //
 // A session file is a sequence of concatenated zstd frames, each frame holding
 // one or more JSONL records. zstdDecompressSync only decodes the first frame,
-// so the frame magic is scanned and each frame is decoded on its own.
-//
-// Reading the whole 2.7 MB transcript every 3 seconds is wasteful. The board
-// only needs the newest messages, so each refresh reads the last 512 KB and
-// merges records by `seq`. The merge makes repeated tail reads idempotent.
+// so frames are walked using the zstd frame/block header layout and decoded one
+// at a time. The board only needs the newest messages, so each refresh reads
+// the last 512 KB and merges records by `seq`; the merge makes repeated tail
+// reads idempotent.
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -14,12 +13,19 @@ import zlib from 'node:zlib';
 
 const ZSTD_MAGIC = Buffer.from([0x28, 0xb5, 0x2f, 0xfd]);
 const TAIL_BYTES = 512 * 1024;
-const INITIAL_BYTES = 8 * 1024 * 1024;
-const HEAD_BYTES = 512 * 1024;
-const MAX_CACHE_MESSAGES = 400;
-const LIVE_WINDOW_MS = 15 * 60 * 1000;
-const RECENT_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
+const FIRST_TAIL_BYTES = 96 * 1024;
+const HEAD_BYTES = 128 * 1024;
+const MAX_CACHE_MESSAGES = 120;
+const MAX_CACHE_FILES = 200;
 const MAX_ITEMS = 3;
+const MAX_MESSAGES = 3;
+
+// One window shared with the overview counters in index.js.
+export const ACTIVE_WINDOW_MS = 15 * 60 * 1000;
+// An unmatched turn/start older than this is treated as an interrupted turn.
+export const RUNNING_STALE_MS = ACTIVE_WINDOW_MS;
+const RECENT_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
+const SCAN_CACHE_MS = 1200;
 
 function readDir(dir) {
   try {
@@ -37,31 +43,85 @@ function statSafe(file) {
   }
 }
 
-export function prettyWorkspace(raw) {
+function decodeEscaped(raw) {
+  // DSH encodes a literal '-' as ~002d and non-ASCII as ~xxxx; path separators
+  // stay as literal '-'. Protect encoded hyphens while replacing separators so
+  // "my-project" does not collapse to "project".
   let s = String(raw || '');
   s = s.replace(/^--/, '').replace(/--$/, '');
+  s = s.replace(/~002d/gi, '\u0000');
   s = s.replace(/~([0-9a-fA-F]{4})/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
   s = s.replace(/~([0-9a-fA-F]{2})/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
-  s = s.replace(/-/g, '\\');
+  s = s.replace(/-/g, '\\').replace(/\u0000/g, '-');
+  return s;
+}
+
+export function prettyWorkspace(raw) {
+  const s = decodeEscaped(raw);
   const parts = s.split(/[\\/]/).filter(Boolean);
   return parts.length ? parts[parts.length - 1] : raw;
 }
 
-function decodeRecords(buf) {
-  const offsets = [];
-  let cursor = 0;
-  while ((cursor = buf.indexOf(ZSTD_MAGIC, cursor)) !== -1) {
-    offsets.push(cursor);
-    cursor += ZSTD_MAGIC.length;
+// Return the end offset of a valid zstd frame starting at `start`, or -1.
+function zstdFrameEnd(buf, start) {
+  if (start + 5 > buf.length) return -1;
+  if (!buf.subarray(start, start + 4).equals(ZSTD_MAGIC)) return -1;
+  const fhd = buf[start + 4];
+  // Reserved bit must be zero; magic numbers are only valid frame starts.
+  if (fhd & 0x08) return -1;
+  const singleSegment = (fhd >> 5) & 1;
+  const fcsFlag = (fhd >> 6) & 3;
+  const dictFlag = fhd & 3;
+  const hasChecksum = Boolean((fhd >> 2) & 1);
+  let pos = start + 5;
+  if (!singleSegment) pos += 1; // window descriptor
+  pos += [0, 1, 2, 4][dictFlag];
+  pos += fcsFlag === 0 ? (singleSegment ? 1 : 0) : [0, 2, 4, 8][fcsFlag];
+  if (pos > buf.length) return -1;
+  for (let guard = 0; guard < 1_000_000; guard += 1) {
+    if (pos + 3 > buf.length) return -1;
+    const head = buf[pos] | (buf[pos + 1] << 8) | (buf[pos + 2] << 16);
+    pos += 3;
+    const last = head & 1;
+    const type = (head >> 1) & 3;
+    const size = head >> 3;
+    if (type === 3) return -1; // reserved block type
+    if (type === 0 || type === 2) pos += size;
+    else if (type === 1) pos += 1; // RLE block: one byte payload
+    if (pos > buf.length) return -1;
+    if (last) break;
   }
+  if (hasChecksum) pos += 4;
+  if (pos > buf.length) return -1;
+  return pos;
+}
+
+function splitFrames(buf) {
+  const frames = [];
+  let cursor = 0;
+  let guard = 0;
+  while (cursor < buf.length && guard < 100_000) {
+    guard += 1;
+    const magic = buf.indexOf(ZSTD_MAGIC, cursor);
+    if (magic === -1) break;
+    const end = zstdFrameEnd(buf, magic);
+    if (end === -1) {
+      cursor = magic + 1;
+      continue;
+    }
+    frames.push(buf.subarray(magic, end));
+    cursor = end;
+  }
+  return frames;
+}
+
+function decodeRecords(buf) {
   const records = [];
-  for (let i = 0; i < offsets.length; i += 1) {
-    const start = offsets[i];
-    const end = i + 1 < offsets.length ? offsets[i + 1] : buf.length;
-    if (end - start < 8) continue;
+  if (typeof zlib.zstdDecompressSync !== 'function') return records;
+  for (const frame of splitFrames(buf)) {
     let text;
     try {
-      text = zlib.zstdDecompressSync(buf.subarray(start, end)).toString('utf8');
+      text = zlib.zstdDecompressSync(frame).toString('utf8');
     } catch {
       continue;
     }
@@ -78,35 +138,17 @@ function decodeRecords(buf) {
   return records;
 }
 
-function readSlice(file, size, length) {
+function readRange(file, size, length, fromEnd) {
   const len = Math.min(size, length);
   if (len <= 0) return Buffer.alloc(0);
   const buf = Buffer.alloc(len);
   let fd;
   try {
     fd = fs.openSync(file, 'r');
-    fs.readSync(fd, buf, 0, len, size - len);
+    fs.readSync(fd, buf, 0, len, fromEnd ? size - len : 0);
     return buf;
   } catch {
-    return Buffer.alloc(0);
-  } finally {
-    if (fd !== undefined) {
-      try { fs.closeSync(fd); } catch { /* ignore */ }
-    }
-  }
-}
-
-function readLeading(file, size, length) {
-  const len = Math.min(size, length);
-  if (len <= 0) return Buffer.alloc(0);
-  const buf = Buffer.alloc(len);
-  let fd;
-  try {
-    fd = fs.openSync(file, 'r');
-    fs.readSync(fd, buf, 0, len, 0);
-    return buf;
-  } catch {
-    return Buffer.alloc(0);
+    return null;
   } finally {
     if (fd !== undefined) {
       try { fs.closeSync(fd); } catch { /* ignore */ }
@@ -115,10 +157,20 @@ function readLeading(file, size, length) {
 }
 
 function readSessionHeader(file, size) {
-  const buf = readLeading(file, size, HEAD_BYTES);
-  if (!buf.length) return {};
-  const records = decodeRecords(buf);
-  const header = records.find((r) => r.type === 'session');
+  const buf = readRange(file, size, HEAD_BYTES, false);
+  if (!buf || !buf.length || typeof zlib.zstdDecompressSync !== 'function') return {};
+  let header = null;
+  for (const frame of splitFrames(buf)) {
+    try {
+      const text = zlib.zstdDecompressSync(frame).toString('utf8');
+      for (const line of text.split(/\r?\n/)) {
+        if (!line.trim()) continue;
+        const record = JSON.parse(line);
+        if (record && record.type === 'session') { header = record; break; }
+      }
+    } catch { /* keep looking */ }
+    if (header) break;
+  }
   if (!header) return {};
   return {
     cwd: typeof header.cwd === 'string' ? header.cwd : '',
@@ -191,9 +243,12 @@ function timeLabel(iso) {
   }
 }
 
-export function createConversationReader(dshHome) {
+export function createConversationReader(dshHome, options = {}) {
   const root = path.join(dshHome, 'sessions');
+  const warn = typeof options.warn === 'function' ? options.warn : () => {};
   const cache = new Map();
+  let scanCache = { at: 0, files: [] };
+  let zstdWarned = false;
 
   function readConversation(file, rawWorkspace, st) {
     let state = cache.get(file);
@@ -217,12 +272,30 @@ export function createConversationReader(dshHome) {
       initial = true;
     }
 
-    // The first read needs the whole transcript (or a generous prefix) so the
-    // board can show the user's prompt, not just the latest assistant status.
-    // Later reads only parse the tail and merge by seq.
     if (st.size !== state.size || st.mtimeMs !== state.mtimeMs) {
-      const tail = readSlice(file, st.size, initial ? Math.min(st.size, INITIAL_BYTES) : TAIL_BYTES);
-      const records = decodeRecords(tail);
+      if (typeof zlib.zstdDecompressSync !== 'function') {
+        if (!zstdWarned) {
+          zstdWarned = true;
+          warn('当前 Node 不支持 zstd（需要 Node 22.15+），无法解析会话 transcript');
+        }
+        return state;
+      }
+      const readTail = (limit) => readRange(file, st.size, Math.min(st.size, limit), true);
+      let buf = readTail(initial ? FIRST_TAIL_BYTES : TAIL_BYTES);
+      if (buf === null) {
+        // A transient read failure must not advance size/mtime, otherwise the
+        // skipped bytes would never be parsed on the next attempt.
+        warn(`读取会话失败，稍后重试：${path.basename(path.dirname(file))}`);
+        return state;
+      }
+      let records = decodeRecords(buf);
+      let useful = records.some((r) => r && (r.type === 'user/message' || r.type === 'assistant/message' || r.type === 'turn/start' || r.type === 'turn/end' || r.type === 'session/title'));
+      if (initial && !useful && st.size > FIRST_TAIL_BYTES) {
+        // Cold-start fast path: 96 KB covers the newest frames for most
+        // sessions; only very large trailing tool payloads pay for 512 KB.
+        buf = readTail(TAIL_BYTES);
+        if (buf !== null) records = decodeRecords(buf);
+      }
       const bySeq = new Map(state.messages.map((m) => [m.seq, m]));
 
       for (const record of records) {
@@ -258,10 +331,13 @@ export function createConversationReader(dshHome) {
     return state;
   }
 
-  function listFiles() {
+  function listFiles(now = Date.now()) {
+    if (now - scanCache.at < SCAN_CACHE_MS && scanCache.files.length >= 0) {
+      return scanCache.files;
+    }
     const files = [];
     for (const ws of readDir(root)) {
-      if (!ws.isDirectory()) continue;
+      if (!ws.isDirectory() || ws.name.startsWith('.')) continue;
       const wsPath = path.join(root, ws.name);
       for (const entry of readDir(wsPath)) {
         // 新版 DSH 的会话目录可能是纯 UUID，不一定以 session- 开头，只按文件是否存在来筛选。
@@ -273,15 +349,24 @@ export function createConversationReader(dshHome) {
       }
     }
     files.sort((a, b) => b.mtimeMs - a.mtimeMs);
+    scanCache = { at: now, files };
+
+    // Evict deleted sessions and cap the cache so it cannot grow forever.
+    const alive = new Set(files.map((f) => f.file));
+    for (const key of cache.keys()) {
+      if (!alive.has(key)) cache.delete(key);
+    }
+    if (cache.size > MAX_CACHE_FILES) {
+      for (const key of cache.keys()) {
+        if (cache.size <= MAX_CACHE_FILES) break;
+        cache.delete(key);
+      }
+    }
     return files;
   }
 
   function selectMessages(messages) {
     if (!messages.length) return [];
-
-    // A single DSH turn can contain many assistant status messages, so "last
-    // 8" can otherwise hide the user's prompt. Build a small five-message
-    // window: previous prompt/answer, current prompt, and the newest answers.
     const userIndexes = [];
     messages.forEach((message, index) => {
       if (message.role === 'user') userIndexes.push(index);
@@ -316,7 +401,7 @@ export function createConversationReader(dshHome) {
       }
     } else {
       let added = 0;
-      for (let index = messages.length - 1; index >= 0 && added < 4; index -= 1) {
+      for (let index = messages.length - 1; index >= 0 && added < MAX_MESSAGES; index -= 1) {
         if (messages[index].role === 'assistant') {
           picked.add(index);
           added += 1;
@@ -327,19 +412,24 @@ export function createConversationReader(dshHome) {
     return [...picked]
       .sort((a, b) => a - b)
       .map((index) => messages[index])
-      .slice(-5);
+      .slice(-MAX_MESSAGES);
   }
 
   function toItem(file, rawWorkspace, st, state, now) {
     const updated = Math.max(st.mtimeMs, state.lastTime || 0);
     const age = Math.max(0, Math.floor((now - updated) / 1000));
-    const running = Boolean(state.running);
-    const active = running || age <= LIVE_WINDOW_MS / 1000;
+    const unmatchedTurn = Boolean(state.running);
+    const interrupted = unmatchedTurn && age * 1000 > RUNNING_STALE_MS;
+    const running = unmatchedTurn && !interrupted;
+    const active = running || age * 1000 <= ACTIVE_WINDOW_MS;
     let status = 'recent';
     let statusLabel = '最近';
     if (running) {
       status = 'running';
       statusLabel = '进行中';
+    } else if (interrupted) {
+      status = 'interrupted';
+      statusLabel = '可能中断';
     } else if (age <= 120) {
       status = 'just';
       statusLabel = '刚刚';
@@ -361,46 +451,59 @@ export function createConversationReader(dshHome) {
       id: state.sessionId || path.basename(path.dirname(file)),
       session: path.basename(path.dirname(file)),
       workspace: workspaceFrom(state.cwd, rawWorkspace),
-      cwd: state.cwd || '',
       title,
       status,
       status_label: statusLabel,
       running,
+      interrupted,
       active,
       updated_at: new Date(updated).toISOString(),
       messages,
       last_role: last ? last.role : '',
-      last_text: last ? last.text : '',
     };
+  }
+
+  function hasContent(state) {
+    return Boolean(state.messages.length || state.title);
   }
 
   function collect() {
     const now = Date.now();
-    const files = listFiles().filter((f) => !/self-test/i.test(f.workspace));
-    const activeFiles = files.filter((f) => now - f.mtimeMs <= LIVE_WINDOW_MS);
-    let mode = activeFiles.length ? 'active' : 'recent';
+    const warnings = [];
+    if (typeof zlib.zstdDecompressSync !== 'function') {
+      warnings.push('当前 Node 不支持 zstd（需要 Node 22.15+），无法读取会话内容');
+    }
+    const allFiles = listFiles(now);
+    const files = allFiles.filter((f) => !/self-test/i.test(f.workspace));
 
-    const collectFrom = (candidates, limit) => {
-      const out = [];
-      for (const f of candidates) {
-        if (out.length >= limit) break;
-        const state = readConversation(f.file, f.workspace, { size: f.size, mtimeMs: f.mtimeMs });
-        // 只有会话头的空会话跳过，不占用名额。
-        if (!state.messages.length && !state.title) continue;
-        out.push(toItem(f.file, f.workspace, f, state, now));
-      }
-      return out;
-    };
+    // “活跃”只认有内容的会话；空会话既不能占展示名额，也不能把页面切到
+    // active 模式。候选不设 4 个的硬上限，active_count 统计全部真实活跃数。
+    const activeItems = [];
+    for (const f of files) {
+      if (now - f.mtimeMs > ACTIVE_WINDOW_MS) continue;
+      const state = readConversation(f.file, f.workspace, { size: f.size, mtimeMs: f.mtimeMs });
+      if (!hasContent(state)) continue;
+      activeItems.push(toItem(f.file, f.workspace, f, state, now));
+    }
+    activeItems.sort((a, b) => {
+      if (a.running !== b.running) return a.running ? -1 : 1;
+      return new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime();
+    });
 
-    let items = mode === 'active' ? collectFrom(activeFiles.slice(0, 4), 4) : [];
+    let mode = activeItems.length ? 'active' : 'recent';
+    let items = activeItems.slice(0, MAX_ITEMS);
+    const activeCount = activeItems.length;
 
-    // An active directory can exist before its first message (a fresh session
-    // header). Do not show an empty live page when there are real recent chats.
     if (!items.length) {
-      mode = 'recent';
       const recent = files.filter((f) => now - f.mtimeMs <= RECENT_WINDOW_MS);
-      // 最近 30 天没有新会话时仍给出最近的几个，页面不至于空着。
-      items = collectFrom(recent.length ? recent : files, MAX_ITEMS);
+      const candidates = recent.length ? recent : files;
+      for (const f of candidates) {
+        if (items.length >= MAX_ITEMS) break;
+        const state = readConversation(f.file, f.workspace, { size: f.size, mtimeMs: f.mtimeMs });
+        if (!hasContent(state)) continue;
+        items.push(toItem(f.file, f.workspace, f, state, now));
+      }
+      mode = items.length ? 'recent' : 'empty';
     }
 
     items.sort((a, b) => {
@@ -411,12 +514,15 @@ export function createConversationReader(dshHome) {
 
     return {
       generated_at: new Date(now).toISOString(),
-      mode: items.length ? mode : 'empty',
-      active_count: mode === 'active' ? items.filter((item) => item.active).length : 0,
+      mode,
+      active_count: activeCount,
       total: files.length,
       items,
+      warnings,
     };
   }
 
   return { collect, readConversation, listFiles };
 }
+
+export const testing = { zstdFrameEnd, splitFrames, decodeRecords, prettyWorkspace };
