@@ -24,11 +24,17 @@ jobs:
           curl -fsSL -o /tmp/board.zip "https://aka.doubaocdn.com/s/J6z1PAxiZj"
           rm -rf /tmp/board && mkdir -p /tmp/board
           unzip -q /tmp/board.zip -d /tmp/board
+          # Keep this temporary workflow file intact so GITHUB_TOKEN does not need
+          # the workflows permission; CI workflow is added right after via API.
+          mkdir -p /tmp/keep && cp .github/workflows/sync-from-zip.yml /tmp/keep/sync-from-zip.yml
           shopt -s dotglob
           rm -rf .github docs runtime test
           rm -f .gitignore CHANGELOG.md LICENSE README.md client.js conversations.js cordis.patch.yml icon.svg index.js package.json
           cp -R /tmp/board/dsh-floating-board/. ./
-          rm -f .github/workflows/sync-from-zip.yml debug.log
+          rm -rf .github
+          mkdir -p .github/workflows
+          cp /tmp/keep/sync-from-zip.yml .github/workflows/sync-from-zip.yml
+          rm -f debug.log
       - name: Verify package
         run: |
           set -euo pipefail
