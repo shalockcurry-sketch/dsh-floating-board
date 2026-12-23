@@ -19,6 +19,7 @@ jobs:
         run: |
           set -euo pipefail
           awk '/^## \[1\.1\.0\]/{f=1} /^## \[1\.0\.2\]/{f=0} f' CHANGELOG.md > /tmp/notes.md
-          gh release create v1.1.0 26da22e7327a3385c26eef68d6412af3d3678e3b \
+          gh release create v1.1.0 \
+            --target 26da22e7327a3385c26eef68d6412af3d3678e3b \
             --title "v1.1.0" \
             --notes-file /tmp/notes.md
